@@ -1,6 +1,27 @@
 # Changelog
 
-## 2.2.0 — unreleased
+## 2.3.0 — unreleased
+
+- **Use web SDK 0.4.3**, for its `connect()` fixes.
+
+- **`errorCode`** carries the protocol code for `error`
+  (`AUTHENTICATION_FAILED`, `MEDIA_ACCESS_DENIED`, …), so apps can branch on
+  the code as the docs advise instead of parsing the message.
+- **A failed connect no longer leaves `isActive` true.** It is false again once
+  `connectionStatus` is `error`, and `start()` replaces (and disposes) the
+  failed client, so a Retry button needs no `leave()` first.
+- **A tool call with no `onToolCall` handler is reported as an error** instead
+  of being ignored while the agent waits, silent, for an answer — matching
+  `@voxera/sdk-react-native`.
+- A connect abandoned by a StrictMode remount no longer shows as an error.
+- README: `connectionStatus` ends at `idle` after `leave()`, not
+  `disconnected`.
+
+- README: the session-token example now sends JSON with `content-type`, uses
+  the endpoint's real fields (`agentId`, `endUserId`; `userId` was refused),
+  and passes the returned `sessionId`, which the token is bound to.
+
+## 2.2.0 — 2026-10-03
 
 - **Use web SDK 0.4.0.** 2.1.0 depended on `@voxera/sdk-web` `^0.3.0`, and a
   caret range on 0.x never reaches 0.4.0, so React apps were held on 0.3.0 and

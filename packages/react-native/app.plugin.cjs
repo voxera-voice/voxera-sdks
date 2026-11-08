@@ -6,22 +6,30 @@ const configPluginsPath = require.resolve("@expo/config-plugins", {
 const { withAndroidManifest, withInfoPlist } = require(configPluginsPath);
 
 const ANDROID_PERMISSIONS = [
-  "android.permission.CAMERA",
   "android.permission.INTERNET",
   "android.permission.MODIFY_AUDIO_SETTINGS",
   "android.permission.RECORD_AUDIO",
 ];
 
+/**
+ * Camera is opt-in: a voice-only app that declares it gets asked by store
+ * review why it needs one. `camera: true`, or a `cameraPermission` text, turns
+ * it on.
+ */
 module.exports = function withVoxera(config, props = {}) {
+  const camera = props.camera === true || Boolean(props.cameraPermission);
+
   config = withInfoPlist(config, (iosConfig) => {
     iosConfig.modResults.NSMicrophoneUsageDescription =
       props.microphonePermission ||
       iosConfig.modResults.NSMicrophoneUsageDescription ||
       "Allow this app to use the microphone for Voxera conversations.";
-    iosConfig.modResults.NSCameraUsageDescription =
-      props.cameraPermission ||
-      iosConfig.modResults.NSCameraUsageDescription ||
-      "Allow this app to use the camera for Voxera video.";
+    if (camera) {
+      iosConfig.modResults.NSCameraUsageDescription =
+        props.cameraPermission ||
+        iosConfig.modResults.NSCameraUsageDescription ||
+        "Allow this app to use the camera for Voxera video.";
+    }
     return iosConfig;
   });
 
@@ -31,7 +39,10 @@ module.exports = function withVoxera(config, props = {}) {
     const existing = new Set(
       permissions.map((permission) => permission.$?.["android:name"]),
     );
-    for (const permission of ANDROID_PERMISSIONS) {
+    const wanted = camera
+      ? [...ANDROID_PERMISSIONS, "android.permission.CAMERA"]
+      : ANDROID_PERMISSIONS;
+    for (const permission of wanted) {
       if (!existing.has(permission)) {
         permissions.push({ $: { "android:name": permission } });
       }

@@ -36,8 +36,22 @@ export interface VoxeraConnectionOptions {
   timeoutMs?: number;
 }
 
+/**
+ * Set exactly one credential: `sessionToken` (recommended) or `appKey`.
+ */
 export interface VoxeraConfig {
-  appKey: string;
+  /**
+   * Short-lived token your backend mints with its secret key at
+   * `POST /api/v1/sessions/token`. The token is bound to the `sessionId`
+   * returned alongside it, so pass that as `sessionId` too.
+   */
+  sessionToken?: string;
+  /**
+   * Publishable key (`vx_pk_*`). Its only restriction is an origin allowlist,
+   * which a native app cannot enforce: anyone who extracts the key from the
+   * app bundle can open sessions on your account. Prefer `sessionToken`.
+   */
+  appKey?: string;
   serverUrl: string;
   agentId?: string;
   userId?: string;

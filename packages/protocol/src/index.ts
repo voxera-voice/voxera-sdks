@@ -27,8 +27,12 @@ export const CLIENT_COMMANDS = {
   aiSpeakingStatus: "ai-speaking-status",
   waitingForAiResponse: "waiting-for-ai-response",
   toggleListenMode: "toggle-listen-mode",
+  /** @deprecated Ignored by the server. Send video as a `produce` with kind "video". */
   videoFrame: "video-frame",
+  /** @deprecated Ignored by the server. Use `stopVideo`. */
   stopVideoFrame: "stop-video-frame",
+  /** Stop sharing camera or screen. The server replies with `video-state`. */
+  stopVideo: "stop-video",
   muteParticipant: "mute-participant",
   muteAll: "mute-all",
   unmuteAll: "unmute-all",
@@ -62,6 +66,8 @@ export const SERVER_EVENTS = {
   consumeError: "consume-error",
   newProducer: "new-producer",
   producerClosed: "producer-closed",
+  /** What the caller is sharing with the agent, after every change. */
+  videoState: "video-state",
   message: "message",
   conversationStarted: "conversation-started",
   conversationEnded: "conversation-ended",
@@ -353,6 +359,29 @@ export interface ConversationMessage {
   fullText?: string;
   isFinal: boolean;
   metadata?: Record<string, JsonValue>;
+}
+
+/** Where a caller's video comes from. */
+export type VideoSource = "camera" | "screen";
+
+/**
+ * Why the server refused video for this session:
+ * - VIDEO_DISABLED: video is switched off on this voice server.
+ * - VIDEO_NOT_ALLOWED: the tenant's plan or the agent does not allow it.
+ * - MODEL_CANNOT_SEE: the agent's model does not accept images.
+ * - VIDEO_FAILED: the server could not decode this stream.
+ */
+export type VideoRefusal =
+  | "VIDEO_DISABLED"
+  | "VIDEO_NOT_ALLOWED"
+  | "MODEL_CANNOT_SEE"
+  | "VIDEO_FAILED";
+
+/** Payload of `video-state`. */
+export interface VideoStatePayload {
+  status: "off" | VideoSource;
+  /** Present when a request to share was refused. */
+  refusal?: VideoRefusal;
 }
 
 export interface MediaTrackDescriptor {

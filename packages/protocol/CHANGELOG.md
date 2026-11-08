@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.3.2 — unreleased
+## 0.3.3 — 2026-10-12
+
+- **Camera and screen sharing.** `stop-video` command and `video-state` event,
+  with the `VideoSource` (`camera` | `screen`), `VideoRefusal` and
+  `VideoStatePayload` types. A video `produce` carries `appData.source`; a
+  refused one acks `UNSUPPORTED_FEATURE`.
+- `video-frame` and `stop-video-frame` are deprecated: the server no longer
+  samples client-sent frames.
+
+## 0.3.2 — 2026-10-03
 
 - **MIT licensed.** The SDKs were under a commercial license that required a
   signed agreement; they are now MIT. The Voxera service itself is unchanged.

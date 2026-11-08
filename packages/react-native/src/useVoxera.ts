@@ -6,6 +6,7 @@ import type {
   VoxeraConfig,
   VoxeraConnectionState,
   VoxeraConversationState,
+  VoxeraErrorEvent,
   VoxeraMessage,
   VoxeraSpeakingState,
   VoxeraSubscription,
@@ -38,7 +39,11 @@ export interface UseVoxeraOptions {
 export interface UseVoxera {
   /** The live client, or null when no call is in progress. Escape hatch for APIs this hook does not wrap. */
   client: VoxeraClient | null;
-  /** True once a call has been started and not yet left. */
+  /**
+   * True from `start()` until `leave()`, except after a failed connect: then it
+   * is false again so the UI can offer a retry, and `start()` replaces the
+   * failed client.
+   */
   isActive: boolean;
   connectionState: VoxeraConnectionState;
   conversationState: VoxeraConversationState;
@@ -52,7 +57,14 @@ export interface UseVoxera {
   aiAudioLevel: number;
   /** True while a start/leave transition is in flight. */
   isBusy: boolean;
+  /** A message for people; branch on `errorCode` rather than on this. */
   error: string | null;
+  /**
+   * The protocol code for `error` — `AUTHENTICATION_FAILED`,
+   * `MEDIA_ACCESS_DENIED`, `CAPACITY_LIMIT` and so on. Null when the error did
+   * not come with one, such as a missing `onToolCall` handler.
+   */
+  errorCode: VoxeraErrorEvent["code"] | null;
   clearError: () => void;
   start: (config: VoxeraConfig) => Promise<void>;
   leave: () => Promise<void>;
@@ -65,6 +77,14 @@ export interface UseVoxera {
 
 function messageFromReason(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
+}
+
+function codeFromReason(reason: unknown): VoxeraErrorEvent["code"] | null {
+  const code =
+    typeof reason === "object" && reason !== null
+      ? (reason as { code?: unknown }).code
+      : undefined;
+  return typeof code === "string" ? code : null;
 }
 
 async function requestAndroidPermission(
@@ -86,7 +106,8 @@ async function requestAndroidPermission(
  *
  * ```tsx
  * const call = useVoxera();
- * await call.start({ appKey, serverUrl, selectedVoice: "emma" });
+ * // sessionToken and sessionId come from your backend (see README, "Keys").
+ * await call.start({ sessionToken, sessionId, serverUrl, selectedVoice: "emma" });
  * ```
  */
 export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
@@ -109,7 +130,10 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
   const [audioLevel, setAudioLevel] = useState(0);
   const [aiAudioLevel, setAiAudioLevel] = useState(0);
   const [isBusy, setIsBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorMessage] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<VoxeraErrorEvent["code"] | null>(
+    null,
+  );
   const conversationRequested = useRef(false);
 
   // Read inside the subscription effect without making it a dependency.
@@ -118,7 +142,18 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
   const onToolCallRef = useRef(onToolCall);
   onToolCallRef.current = onToolCall;
 
-  const clearError = useCallback(() => setError(null), []);
+  const setError = useCallback(
+    (message: string | null, code: VoxeraErrorEvent["code"] | null = null) => {
+      setErrorMessage(message);
+      setErrorCode(code);
+    },
+    [],
+  );
+  const fail = useCallback(
+    (reason: unknown) => setError(messageFromReason(reason), codeFromReason(reason)),
+    [setError],
+  );
+  const clearError = useCallback(() => setError(null), [setError]);
 
   // The client is connected here rather than in start() so the subscriptions
   // are attached before connect() can emit anything.
@@ -135,7 +170,7 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
         ) {
           conversationRequested.current = true;
           void client.startConversation().catch((reason: unknown) => {
-            setError(messageFromReason(reason));
+            fail(reason);
           });
         }
       }),
@@ -186,21 +221,21 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
         });
       }),
       client.on("transcript", ({ text }) => setTranscript(text)),
-      client.on("error", (event) => setError(event.message)),
+      client.on("error", (event) => setError(event.message, event.code)),
       client.on("audioLevel", ({ level }) => setAudioLevel(level)),
       client.on("aiAudioLevel", ({ level }) => setAiAudioLevel(level)),
       client.on("muteChanged", ({ muted }) => setIsMuted(muted)),
     ];
 
     void client.connect().catch((reason: unknown) => {
-      setError(messageFromReason(reason));
+      fail(reason);
     });
 
     return () => {
       subscriptions.forEach((subscription) => subscription.remove());
       void client.disconnect();
     };
-  }, [client]);
+  }, [client, fail, setError]);
 
   const start = useCallback(
     async (config: VoxeraConfig) => {
@@ -215,17 +250,22 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
             );
           }
         }
+        // Retrying after a failed connect replaces that client; the effect
+        // cleanup disconnects it.
+        setConnectionState("idle");
+        setConversationState("idle");
+        setSpeakingState("none");
         conversationRequested.current = false;
         setMessages([]);
         setTranscript("");
         setClient(new VoxeraClient(config));
       } catch (reason) {
-        setError(messageFromReason(reason));
+        fail(reason);
       } finally {
         setIsBusy(false);
       }
     },
-    [requestMicrophonePermission],
+    [requestMicrophonePermission, fail, setError],
   );
 
   const leave = useCallback(async () => {
@@ -237,7 +277,7 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
       }
       await client.disconnect();
     } catch (reason) {
-      setError(messageFromReason(reason));
+      fail(reason);
     } finally {
       // Clearing the client tears down the subscriptions in the effect above.
       setClient(null);
@@ -248,7 +288,7 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
       setIsCameraOn(false);
       setIsBusy(false);
     }
-  }, [client, conversationState, isBusy]);
+  }, [client, conversationState, isBusy, fail]);
 
   const toggleMute = useCallback(async () => {
     if (!client) return;
@@ -257,9 +297,9 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
       await client.setMuted(nextMuted);
       setIsMuted(nextMuted);
     } catch (reason) {
-      setError(messageFromReason(reason));
+      fail(reason);
     }
-  }, [client, isMuted]);
+  }, [client, isMuted, fail]);
 
   const toggleCamera = useCallback(
     async (front = true) => {
@@ -271,14 +311,21 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
           return;
         }
         const permitted = await requestAndroidPermission("camera");
-        if (!permitted) throw new Error("Camera permission was not granted.");
+        if (!permitted) {
+          // Also what a missing manifest entry looks like: camera is opt-in.
+          throw new Error(
+            "Camera permission was not granted. Camera is opt-in: enable it " +
+              'with { "camera": true } in the Expo plugin, or declare CAMERA ' +
+              "and NSCameraUsageDescription yourself.",
+          );
+        }
         await client.startCamera(front);
         setIsCameraOn(true);
       } catch (reason) {
-        setError(messageFromReason(reason));
+        fail(reason);
       }
     },
-    [client, isCameraOn],
+    [client, isCameraOn, fail],
   );
 
   const sendMessage = useCallback(
@@ -286,25 +333,25 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
       const value = text.trim();
       if (!client || !value) return;
       void client.sendMessage(value).catch((reason: unknown) => {
-        setError(messageFromReason(reason));
+        fail(reason);
       });
     },
-    [client],
+    [client, fail],
   );
 
   const selectAction = useCallback(
     (actionId: string, result: string) => {
       if (!client || !actionId) return;
       void client.selectAction(actionId, result).catch((reason: unknown) => {
-        setError(messageFromReason(reason));
+        fail(reason);
       });
     },
-    [client],
+    [client, fail],
   );
 
   return {
     client,
-    isActive: client !== null,
+    isActive: client !== null && connectionState !== "error",
     connectionState,
     conversationState,
     speakingState,
@@ -316,6 +363,7 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
     aiAudioLevel,
     isBusy,
     error,
+    errorCode,
     clearError,
     start,
     leave,

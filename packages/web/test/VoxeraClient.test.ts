@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CLIENT_COMMANDS, SERVER_EVENTS } from "@voxera/protocol";
-import { FakeDevice, io, latestSocket, resetHarness } from "./harness";
-import { getUserMedia } from "./setup";
+import { FakeDevice, FakeTransport, io, latestSocket, resetHarness } from "./harness";
+import { FakeMediaStreamTrack, getDisplayMedia, getUserMedia } from "./setup";
 
 vi.mock("socket.io-client", () => ({ io }));
 vi.mock("mediasoup-client", () => ({ Device: FakeDevice }));
@@ -297,6 +297,26 @@ describe("reconnects", () => {
     );
   });
 
+  it("ends as disconnected, not reconnecting, when reconnection is off", async () => {
+    const client = createClient({ autoReconnect: false });
+    await connect(client);
+
+    latestSocket().drop();
+
+    await vi.waitFor(() => expect(client.state.connectionStatus).toBe("disconnected"));
+  });
+
+  it("ends as disconnected when the server closes the session", async () => {
+    const client = createClient();
+    await connect(client);
+
+    latestSocket().connected = false;
+    latestSocket().fire("disconnect", "io server disconnect");
+
+    await vi.waitFor(() => expect(client.state.connectionStatus).toBe("disconnected"));
+    expect(client.state.conversationStatus).toBe("ended");
+  });
+
   it("enables socket reconnection by default", async () => {
     await connect(createClient());
     expect(io).toHaveBeenCalledWith(
@@ -516,6 +536,42 @@ describe("connection failures", () => {
     expect(io).toHaveBeenCalledTimes(1);
   });
 
+  it("makes a second connect wait for the attempt in flight", async () => {
+    const client = createClient();
+    const first = client.connect();
+    await client.connect();
+
+    // Resolving early let callers act as if connected, and their next
+    // command threw "not connected".
+    expect(client.state.connectionStatus).toBe("connected");
+    expect(() => client.startConversation()).not.toThrow();
+    await first;
+  });
+
+  it("rejects both callers when the shared attempt fails", async () => {
+    const client = createClient();
+    const first = client.connect();
+    const second = client.connect();
+    latestSocket().connectSucceeds = false;
+
+    await expect(first).rejects.toThrow();
+    await expect(second).rejects.toThrow();
+    expect(client.state.connectionStatus).toBe("error");
+  });
+
+  it("connects afresh after a disconnect interrupts an attempt", async () => {
+    // React StrictMode: mount connects, unmount disconnects, remount connects.
+    const client = createClient();
+    const abandoned = client.connect();
+    abandoned.catch(() => undefined);
+    await client.disconnect();
+    await client.connect();
+    await abandoned.catch(() => undefined);
+
+    expect(io).toHaveBeenCalledTimes(2);
+    expect(client.state.connectionStatus).toBe("connected");
+  });
+
   it("refuses conversation commands before connecting", () => {
     const client = createClient();
     expect(() => client.startConversation()).toThrow();
@@ -606,5 +662,133 @@ describe("refused sessions", () => {
     expect(errors.map((error) => error.code)).toEqual([
       "SPEECH_BUDGET_EXHAUSTED",
     ]);
+  });
+});
+
+describe("camera and screen sharing", () => {
+  const sendTransport = () => FakeDevice.instances.at(-1)!.sendTransports[0]!;
+  const videoProducers = () =>
+    sendTransport().producers.filter(
+      (producer) => (producer.track as { kind?: string } | undefined)?.kind === "video",
+    );
+
+  it("shares the screen, labelled as screen for the server", async () => {
+    const client = createClient();
+    await connect(client);
+    const changes: string[] = [];
+    client.on("videoChanged", ({ status }) => changes.push(status));
+
+    await client.startVideo({ source: "screen" });
+
+    expect(getDisplayMedia).toHaveBeenCalled();
+    expect(videoProducers()[0]!.appData).toEqual({ source: "screen" });
+    expect(client.state.videoStatus).toBe("screen");
+    expect(changes).toEqual(["starting", "screen"]);
+  });
+
+  it("asks for the camera with getUserMedia, video only", async () => {
+    const client = createClient();
+    await connect(client);
+    getUserMedia.mockImplementationOnce(
+      async () => new MediaStream([new FakeMediaStreamTrack("video") as never]),
+    );
+
+    await client.startVideo();
+
+    const constraints = getUserMedia.mock.calls.at(-1)![0] as MediaStreamConstraints;
+    expect(constraints.audio).toBe(false);
+    expect(constraints.video).toBeTruthy();
+    expect(client.state.videoStatus).toBe("camera");
+  });
+
+  it("stops sharing, stops the track and tells the server", async () => {
+    const client = createClient();
+    await connect(client);
+    await client.startVideo({ source: "screen" });
+    const producer = videoProducers()[0]!;
+
+    await client.stopVideo();
+
+    expect(producer.closed).toBe(true);
+    expect((producer.track as FakeMediaStreamTrack).readyState).toBe("ended");
+    expect(latestSocket().commandsNamed(CLIENT_COMMANDS.stopVideo)).toHaveLength(1);
+    expect(client.state.videoStatus).toBe("off");
+  });
+
+  it("follows the browser's own Stop sharing button", async () => {
+    const client = createClient();
+    await connect(client);
+    await client.startVideo({ source: "screen" });
+
+    (videoProducers()[0]!.track as FakeMediaStreamTrack).endFromBrowser();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    expect(client.state.videoStatus).toBe("off");
+  });
+
+  it("reports a server refusal with its reason", async () => {
+    const client = createClient();
+    await connect(client);
+    const changes: Array<{ status: string; refusal?: string }> = [];
+    client.on("videoChanged", (change) => changes.push(change));
+    FakeTransport.videoProduceError = new Error("MODEL_CANNOT_SEE");
+    // The server announces the refusal before answering the produce.
+    const produce = FakeTransport.prototype.produce;
+    vi.spyOn(FakeTransport.prototype, "produce").mockImplementationOnce(async function (
+      this: FakeTransport,
+      options,
+    ) {
+      latestSocket().fire(SERVER_EVENTS.videoState, { status: "off", refusal: "MODEL_CANNOT_SEE" });
+      return produce.call(this, options);
+    });
+
+    await expect(client.startVideo({ source: "screen" })).rejects.toMatchObject({
+      code: "UNSUPPORTED_FEATURE",
+    });
+    expect(client.state.videoStatus).toBe("off");
+    expect(changes.at(-1)).toEqual({ status: "off", refusal: "MODEL_CANNOT_SEE" });
+  });
+
+  it("maps a denied screen picker to MEDIA_ACCESS_DENIED", async () => {
+    const client = createClient();
+    await connect(client);
+    getDisplayMedia.mockRejectedValueOnce(Object.assign(new Error("denied"), { name: "NotAllowedError" }));
+
+    await expect(client.startVideo({ source: "screen" })).rejects.toMatchObject({
+      code: "MEDIA_ACCESS_DENIED",
+    });
+    expect(client.state.videoStatus).toBe("off");
+  });
+
+  it("switches source by replacing the share", async () => {
+    const client = createClient();
+    await connect(client);
+    await client.startVideo({ source: "screen" });
+    getUserMedia.mockImplementationOnce(
+      async () => new MediaStream([new FakeMediaStreamTrack("video") as never]),
+    );
+
+    await client.switchVideoSource("camera");
+
+    const [screen, camera] = videoProducers();
+    expect(screen!.closed).toBe(true);
+    expect(camera!.appData).toEqual({ source: "camera" });
+    expect(client.state.videoStatus).toBe("camera");
+  });
+
+  it("drops video when the connection drops, without re-sharing unasked", async () => {
+    const client = createClient();
+    await connect(client);
+    await client.startVideo({ source: "screen" });
+
+    latestSocket().drop();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    expect(client.state.videoStatus).toBe("off");
+  });
+
+  it("refuses to start before connecting", async () => {
+    const client = createClient();
+    await expect(client.startVideo()).rejects.toMatchObject({ code: "CONNECTION_FAILED" });
   });
 });

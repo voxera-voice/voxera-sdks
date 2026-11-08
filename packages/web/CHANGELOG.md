@@ -1,6 +1,37 @@
 # Changelog
 
-## 0.4.1 — unreleased
+## 0.4.3 — unreleased
+
+- **`connect()` called while connecting waits for that attempt.** It used to
+  resolve at once, so the caller carried on as if connected and its next
+  command threw "not connected". Both callers now settle together.
+- **`disconnect()` during a connect ends that attempt at once**, rejecting it
+  with `CONNECTION_FAILED` instead of leaving it to time out. A late failure
+  from the abandoned attempt can no longer tear down the socket of a newer
+  one — the connect, disconnect, connect sequence React StrictMode runs.
+- **No more stuck `reconnecting`.** A disconnect socket.io never recovers
+  from — the server closing the session, or any drop with
+  `autoReconnect: false` — now ends as `disconnected` (media released,
+  conversation ended) instead of reporting `reconnecting` forever.
+- Message ids fall back to a non-crypto id where `crypto.randomUUID` is
+  missing (plain-HTTP pages other than localhost), as session ids already did.
+
+- README: the session-token example now sends JSON with `content-type`, uses
+  the endpoint's real fields (`agentId`, `endUserId`; `userId` was refused),
+  and passes the returned `sessionId`, which the token is bound to.
+
+## 0.4.2 — 2026-10-12
+
+- **Camera and screen sharing.** `startVideo({ source: "camera" | "screen" })`,
+  `stopVideo()` and `switchVideoSource()`. The agent sees the latest frames
+  each time the caller finishes speaking — not a live feed. `videoChanged`
+  reports the status and, when the server refuses, the reason; `localVideo`
+  hands you the stream for a self-view. Video is off unless the agent, the
+  plan and the agent's model all allow it.
+- Sharing stops on its own when the user ends it from the browser's own
+  controls, on disconnect, and on `disconnect()`.
+
+## 0.4.1 — 2026-10-03
 
 - **MIT licensed.** The SDKs were under a commercial license that required a
   signed agreement; they are now MIT. The Voxera service itself is unchanged.

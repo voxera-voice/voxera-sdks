@@ -35,38 +35,40 @@ class VoxeraModule(
     @ReactMethod
     fun configure(config: ReadableMap, promise: Promise) {
         try {
-            val appKey = config.string("appKey")
-                ?: throw IllegalArgumentException("appKey is required")
             val serverUrl = config.string("serverUrl")
                 ?: throw IllegalArgumentException("serverUrl is required")
 
+            // VoxeraConfig validates the credentials, so build it before
+            // tearing down the current client.
+            val voxeraConfig = VoxeraConfig(
+                appKey = config.string("appKey"),
+                sessionToken = config.string("sessionToken"),
+                serverUrl = serverUrl,
+                agentId = config.string("agentId"),
+                userId = config.string("userId"),
+                metadata = config.stringMap("metadata"),
+                videoConfig = config.videoConfig(),
+                connectionOptions = config.connectionOptions(),
+                listener = this,
+                sessionId = config.string("sessionId"),
+                threadId = config.string("threadId"),
+                chatProfile = config.string("chatProfile")
+                    ?: config.anyMap("chatProfile")?.let { JSONObject(it).toString() },
+                user = config.anyMap("user"),
+                ttsConfig = config.anyMap("ttsConfig"),
+                transcriptionConfig = config.anyMap("transcriptionConfig"),
+                initialMessages = config.mapList("initialMessages"),
+                selectedModel = config.string("selectedModel"),
+                selectedVoice = config.string("selectedVoice"),
+                workspaceId = config.string("workspaceId"),
+                username = config.string("username"),
+                userInfo = config.stringMap("userInfo"),
+                language = config.string("language"),
+            )
             client?.disconnect()
             client = VoxeraClient(
                 context = context.applicationContext,
-                config = VoxeraConfig(
-                    appKey = appKey,
-                    serverUrl = serverUrl,
-                    agentId = config.string("agentId"),
-                    userId = config.string("userId"),
-                    metadata = config.stringMap("metadata"),
-                    videoConfig = config.videoConfig(),
-                    connectionOptions = config.connectionOptions(),
-                    listener = this,
-                    sessionId = config.string("sessionId"),
-                    threadId = config.string("threadId"),
-                    chatProfile = config.string("chatProfile")
-                        ?: config.anyMap("chatProfile")?.let { JSONObject(it).toString() },
-                    user = config.anyMap("user"),
-                    ttsConfig = config.anyMap("ttsConfig"),
-                    transcriptionConfig = config.anyMap("transcriptionConfig"),
-                    initialMessages = config.mapList("initialMessages"),
-                    selectedModel = config.string("selectedModel"),
-                    selectedVoice = config.string("selectedVoice"),
-                    workspaceId = config.string("workspaceId"),
-                    username = config.string("username"),
-                    userInfo = config.stringMap("userInfo"),
-                    language = config.string("language"),
-                ),
+                config = voxeraConfig,
             ).also { it.listener = this }
             promise.resolve(null)
         } catch (error: Throwable) {

@@ -1,6 +1,6 @@
 {
   "name": "@voxera/sdk-react-native",
-  "version": "2.2.3",
+  "version": "3.0.0",
   "description": "React Native client for the Voxera realtime voice and video platform",
   "license": "MIT",
   "author": "Voxera <voicevoxera@gmail.com>",
@@ -44,15 +44,17 @@
   "main": "./dist/cjs/index.js",
   "module": "./dist/esm/index.js",
   "types": "./dist/esm/index.d.ts",
-  "react-native": "./src/index.ts",
+  "react-native": "./dist/esm/index.js",
   "exports": {
     ".": {
-      "react-native": "./src/index.ts",
+      "react-native": "./dist/esm/index.js",
       "types": "./dist/esm/index.d.ts",
       "import": "./dist/esm/index.js",
       "require": "./dist/cjs/index.js"
     },
-    "./app.plugin": "./app.plugin.cjs"
+    "./app.plugin": "./app.plugin.cjs",
+    "./app.plugin.cjs": "./app.plugin.cjs",
+    "./package.json": "./package.json"
   },
   "scripts": {
     "build": "tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json && node scripts/write-cjs-package.mjs",
@@ -67,7 +69,7 @@
     "node": ">=18"
   },
   "dependencies": {
-    "@voxera/protocol": "^0.3.0"
+    "@voxera/protocol": "^0.3.3"
   },
   "peerDependencies": {
     "react": ">=18.2.0",

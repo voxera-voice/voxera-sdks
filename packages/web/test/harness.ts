@@ -148,6 +148,7 @@ export class FakeProducer {
     readonly track?: { stop(): void },
     /** mediasoup-client's default: closing a producer stops its track. */
     readonly stopTracks = true,
+    readonly appData?: Record<string, unknown>,
   ) {}
   close(): void {
     this.closed = true;
@@ -185,11 +186,22 @@ export class FakeTransport {
   on(event: string, handler: Handler): void {
     this.handlers.set(event, handler);
   }
+  /** Set to make the next video produce fail, as a server refusal does. */
+  static videoProduceError?: Error;
+
   async produce(options: {
-    track?: { stop(): void };
+    track?: { stop(): void; kind?: string };
     stopTracks?: boolean;
+    appData?: Record<string, unknown>;
   } = {}): Promise<FakeProducer> {
-    const producer = new FakeProducer(options.track, options.stopTracks ?? true);
+    if (options.track?.kind === "video" && FakeTransport.videoProduceError) {
+      throw FakeTransport.videoProduceError;
+    }
+    const producer = new FakeProducer(
+      options.track,
+      options.stopTracks ?? true,
+      options.appData,
+    );
     this.producers.push(producer);
     return producer;
   }
@@ -268,6 +280,7 @@ export function latestSocket(): FakeSocket {
 }
 
 export function resetHarness(): void {
+  FakeTransport.videoProduceError = undefined;
   sockets.length = 0;
   FakeDevice.instances.length = 0;
   io.mockClear();

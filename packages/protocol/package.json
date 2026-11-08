@@ -1,6 +1,6 @@
 {
   "name": "@voxera/protocol",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Versioned wire protocol and shared types for Voxera SDKs and server",
   "license": "MIT",
   "author": "Voxera <voicevoxera@gmail.com>",

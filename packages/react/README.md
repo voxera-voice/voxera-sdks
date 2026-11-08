@@ -79,7 +79,7 @@ return (
 | --- | --- |
 | `messages` | the conversation, chunks already merged, newest last |
 | `transcript` | live speech-to-text for the caller's current turn |
-| `connectionStatus` | `idle` → `connecting` → `connected` → `disconnected` |
+| `connectionStatus` | `idle` → `connecting` → `connected`, `reconnecting` on a drop, `error` if the connect failed; `leave()` returns it to `idle` |
 | `conversationStatus` | `idle` → `starting` → `active` → `ended` |
 | `speakingStatus` | `user`, `ai`, `searching` or `none` |
 | `audioLevel` / `aiAudioLevel` | loudness 0..1, for a meter |
@@ -87,7 +87,9 @@ return (
 | `localStream` / `remoteStream` | the raw tracks, if you want to draw them |
 | `autoplayBlocked` | the browser refused to play audio unprompted |
 | `isBusy` | a start or leave transition is in flight |
-| `error` | the last failure as a string, with `clearError()` to dismiss |
+| `error` | the last failure as a message for people, with `clearError()` to dismiss |
+| `errorCode` | its protocol code (`AUTHENTICATION_FAILED`, `MEDIA_ACCESS_DENIED`, `CAPACITY_LIMIT`, …) — branch on this, not on `error` |
+| `isActive` | in a call; false again after a failed connect, so calling `start()` retries |
 
 Actions: `start(config)`, `leave()`, `sendMessage(text)`, `toggleMute()`,
 `setMuted(muted)`, `toggleSilence()`, `setSilenced(silenced)`,
@@ -163,15 +165,26 @@ Two credentials, and the difference matters:
 
 ```tsx
 // Your backend
-const { token } = await fetch("https://api.voxera-voice.com/api/v1/sessions/token", {
+const res = await fetch("https://api.voxera-voice.com/api/v1/sessions/token", {
   method: "POST",
-  headers: { authorization: `Bearer ${process.env.VOXERA_SECRET_KEY}` },
-  body: JSON.stringify({ userId: user.id }),
-}).then((r) => r.json());
+  headers: {
+    authorization: `Bearer ${process.env.VOXERA_SECRET_KEY}`,
+    "content-type": "application/json",
+  },
+  body: JSON.stringify({
+    agentId: "your-agent-id",   // optional if the key is restricted to one agent
+    endUserId: user.id,         // optional
+  }),
+});
+const { token, sessionId } = await res.json();
+// Return token and sessionId to your signed-in user.
 
 // Your component
-call.start({ sessionToken: token, serverUrl: "..." });
+call.start({ sessionToken: token, sessionId, serverUrl: "https://rtc.voxera-voice.com" });
 ```
+
+Pass the `sessionId` that came back with the token: the token is bound to it,
+and the server refuses it under any other session.
 
 ## Next.js
 

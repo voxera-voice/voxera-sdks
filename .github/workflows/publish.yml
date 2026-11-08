@@ -1,0 +1,77 @@
+name: Publish
+
+# Publishes the packages to npm with provenance: each tarball carries a signed
+# statement that this workflow built it from this repository at this commit,
+# so anyone can check what they install against the source here. npm issues
+# provenance only from a public repository named in the package's
+# `repository` field, which is why this runs in the mirror and not upstream.
+#
+# Run it by hand once a sync has brought a version bump here. It publishes
+# every package whose version is not on npm yet, in dependency order, and
+# skips the rest, so re-running after a partial failure is safe. The default
+# is a dry run.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build, test and pack, but publish nothing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write # the OIDC token npm signs the provenance statement with
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - name: Publish unpublished versions
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          on_npm() { [ -n "$(npm view "$1" version 2>/dev/null)" ]; }
+
+          # The React Native package pins exact native SDK versions. Published
+          # ahead of them, every app that installs it fails at pod install or
+          # Gradle sync, and a published version cannot be taken back.
+          check_native_pins() {
+            local pod jar
+            pod="$(sed -n 's/.*dependency "VoxeraSDK", "= *\([0-9.]*\)".*/\1/p' packages/react-native/VoxeraReactNative.podspec)"
+            jar="$(sed -n 's/.*voxera-android:\([0-9.]*\)".*/\1/p' packages/react-native/android/build.gradle)"
+            curl -fsS -o /dev/null "https://trunk.cocoapods.org/api/v1/pods/VoxeraSDK/versions/$pod" ||
+              { echo "::error::VoxeraSDK $pod is not on CocoaPods trunk yet"; return 1; }
+            curl -fsS -o /dev/null "https://jitpack.io/com/github/voxera-voice/voxera-android/$jar/voxera-android-$jar.pom" ||
+              { echo "::error::voxera-android $jar is not on JitPack yet"; return 1; }
+          }
+
+          for p in protocol web react react-native; do
+            spec="$(node -p "const m=require('./packages/$p/package.json'); m.name + '@' + m.version")"
+            if on_npm "$spec"; then
+              echo "$spec is already on npm"
+              continue
+            fi
+            if [ "$p" = react-native ]; then check_native_pins; fi
+            if [ "$DRY_RUN" = true ]; then
+              npm publish -w "packages/$p" --provenance --access public --dry-run
+            else
+              npm publish -w "packages/$p" --provenance --access public
+              echo "::notice::Published $spec"
+            fi
+          done

@@ -40,5 +40,11 @@ export function getNativeVoxeraModule(): NativeVoxeraModule {
 }
 
 export function createNativeVoxeraEmitter(): NativeEventEmitter {
-  return new NativeEventEmitter(getNativeVoxeraModule() as object);
+  // Typed through the constructor's own parameter: react-native types it as
+  // NativeModule, which this interface is not declared as.
+  return new NativeEventEmitter(
+    getNativeVoxeraModule() as unknown as ConstructorParameters<
+      typeof NativeEventEmitter
+    >[0],
+  );
 }

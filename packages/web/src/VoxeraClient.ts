@@ -9,6 +9,9 @@ import {
   type JsonValue,
   type ProtocolCapabilities,
   type SpeakingStatus,
+  type VideoRefusal,
+  type VideoSource,
+  type VideoStatePayload,
   type VoxeraProtocolError,
 } from "@voxera/protocol";
 import { Device, type types as MediasoupTypes } from "mediasoup-client";
@@ -62,6 +65,11 @@ export interface VoxeraClientState {
    * caller but does not speak back, mirroring the server's "listen mode".
    */
   isSilenced: boolean;
+  /**
+   * What the caller is sharing with the agent. "starting" while the browser
+   * asks for permission and the server accepts the stream.
+   */
+  videoStatus: "off" | "starting" | VideoSource;
   capabilities?: ProtocolCapabilities;
 }
 
@@ -81,6 +89,10 @@ export interface VoxeraClientEventMap {
   remoteTrack: MediaStreamTrack;
   error: VoxeraProtocolError;
   autoplayBlocked: { stream: MediaStream };
+  /** After every video change; `refusal` says why a share was refused. */
+  videoChanged: { status: VoxeraClientState["videoStatus"]; refusal?: VideoRefusal };
+  /** The local camera/screen preview stream, or null once it stops. */
+  localVideo: MediaStream | null;
   rawEvent: { event: string; data: JsonValue };
 }
 
@@ -187,12 +199,17 @@ export class VoxeraClient {
   private sendTransport?: MediasoupTypes.Transport;
   private receiveTransport?: MediasoupTypes.Transport;
   private producers: MediasoupTypes.Producer[] = [];
+  private videoProducer?: MediasoupTypes.Producer;
+  private videoTrack?: MediaStreamTrack;
   private consumers: MediasoupTypes.Consumer[] = [];
   private disposed = false;
   /** Set once a session has been bootstrapped; later socket connects are reconnects. */
   private sessionEstablished = false;
   /** While a bootstrap runs, a server-error ends it instead of being reported. */
   private failBootstrap?: (error: Error) => void;
+  private pendingConnect?: Promise<void>;
+  private connectAttempt = 0;
+  private cancelConnect?: (error: Error) => void;
 
   private stateValue: VoxeraClientState;
 
@@ -209,9 +226,10 @@ export class VoxeraClient {
       connectionStatus: "idle",
       conversationStatus: "idle",
       speakingStatus: "none",
-      sessionId: config.sessionId ?? this.createSessionId(),
+      sessionId: config.sessionId ?? this.randomId(),
       isMuted: false,
       isSilenced: false,
+      videoStatus: "off",
     };
 
     if (config.autoPlayRemoteAudio !== false) {
@@ -238,32 +256,56 @@ export class VoxeraClient {
 
   async connect(): Promise<void> {
     this.assertNotDisposed();
-    if (
-      this.stateValue.connectionStatus === "connected" ||
-      this.stateValue.connectionStatus === "connecting"
-    ) {
-      return;
-    }
+    if (this.stateValue.connectionStatus === "connected") return;
+    // A second caller waits on the attempt already in flight. Returning early
+    // let it carry on as if connected, and its next command threw.
+    if (this.pendingConnect) return this.pendingConnect;
 
+    const attempt = ++this.connectAttempt;
+    const pending = this.openSession(attempt).finally(() => {
+      if (this.pendingConnect === pending) this.pendingConnect = undefined;
+    });
+    this.pendingConnect = pending;
+    return pending;
+  }
+
+  private async openSession(attempt: number): Promise<void> {
     this.patchState({ connectionStatus: "connecting" });
 
-    try {
-      this.socket = this.createSocket();
-      this.registerSocketEvents(this.socket);
-      await this.openSocket(this.socket);
+    const socket = this.createSocket();
+    this.socket = socket;
+    // disconnect() ends the attempt through this rather than leaving it to sit
+    // out the connection timeout on a socket nobody is listening to.
+    const cancelled = new Promise<never>((_, reject) => {
+      this.cancelConnect = reject;
+    });
+    const steps = (async () => {
+      this.registerSocketEvents(socket);
+      await this.openSocket(socket);
       await this.bootstrapSession();
+    })();
+    // Whichever loses the race still settles later; neither may go unhandled.
+    cancelled.catch(() => undefined);
+    steps.catch(() => undefined);
+    try {
+      await Promise.race([steps, cancelled]);
       this.patchState({ connectionStatus: "connected" });
     } catch (error) {
+      // disconnect() during the attempt already tore it down, and a newer
+      // attempt may own the client by now: leave its socket and state alone.
+      if (attempt !== this.connectAttempt) throw error;
       // Listeners go first: disconnecting fires "disconnect", whose handler
       // would otherwise overwrite this failure with "reconnecting".
-      this.socket?.removeAllListeners();
-      this.socket?.io.removeAllListeners();
-      this.socket?.disconnect();
-      this.socket = undefined;
+      socket.removeAllListeners();
+      socket.io.removeAllListeners();
+      socket.disconnect();
+      if (this.socket === socket) this.socket = undefined;
       await this.closeMedia();
       this.patchState({ connectionStatus: "error" });
       this.reportError(error, "CONNECTION_FAILED");
       throw error;
+    } finally {
+      if (attempt === this.connectAttempt) this.cancelConnect = undefined;
     }
   }
 
@@ -271,6 +313,14 @@ export class VoxeraClient {
     if (this.stateValue.connectionStatus === "disconnected") {
       return;
     }
+    // Abandon an attempt still in flight, so the next connect() starts afresh
+    // instead of joining one this call is tearing down.
+    this.connectAttempt += 1;
+    this.pendingConnect = undefined;
+    this.cancelConnect?.(
+      new VoxeraCommandError("CONNECTION_FAILED", "Disconnected while connecting"),
+    );
+    this.cancelConnect = undefined;
 
     if (this.socket?.connected) {
       this.socket.emit(CLIENT_COMMANDS.leave, {
@@ -377,6 +427,107 @@ export class VoxeraClient {
     });
   }
 
+  /**
+   * Share the camera or the screen with the agent. The agent sees recent
+   * frames each time the caller finishes speaking — not a live feed.
+   *
+   * Rejects with MEDIA_ACCESS_DENIED when the browser or the user refuses,
+   * and UNSUPPORTED_FEATURE when the server refuses (the `videoChanged` event
+   * carries the reason: plan, agent, or a model that cannot see). Sharing
+   * replaces whatever was being shared before.
+   */
+  async startVideo(
+    options: { source?: VideoSource; constraints?: MediaTrackConstraints } = {},
+  ): Promise<void> {
+    const source = options.source ?? "camera";
+    const transport = this.sendTransport;
+    if (!transport || this.stateValue.connectionStatus !== "connected") {
+      throw new VoxeraCommandError("CONNECTION_FAILED", "Connect before starting video");
+    }
+    await this.stopVideo({ notifyServer: false });
+    this.setVideoStatus("starting");
+
+    let track: MediaStreamTrack | undefined;
+    try {
+      const media =
+        source === "screen"
+          ? await navigator.mediaDevices.getDisplayMedia({
+              // The server samples one frame a second; more is wasted upload.
+              video: options.constraints ?? { frameRate: { ideal: 5, max: 10 } },
+              audio: false,
+            })
+          : await navigator.mediaDevices.getUserMedia({
+              video: options.constraints ?? {
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+                frameRate: { ideal: 15, max: 15 },
+              },
+              audio: false,
+            });
+      track = media.getVideoTracks()[0];
+      if (!track) throw new Error("No video track");
+    } catch (error) {
+      this.setVideoStatus("off");
+      const code = mediaErrorCode(error);
+      if (!code) throw error;
+      throw new VoxeraCommandError(
+        code,
+        error instanceof Error ? error.message : "Camera or screen access denied",
+      );
+    }
+
+    // The browser's own "Stop sharing" button, or a camera unplugged.
+    track.addEventListener("ended", () => {
+      if (this.videoTrack === track) void this.stopVideo();
+    });
+
+    try {
+      this.videoProducer = await transport.produce({
+        track,
+        stopTracks: false,
+        appData: { source },
+      });
+    } catch (error) {
+      track.stop();
+      // The server's video-state event has already said why; keep its reason.
+      if (this.stateValue.videoStatus === "starting") this.setVideoStatus("off");
+      throw new VoxeraCommandError(
+        "UNSUPPORTED_FEATURE",
+        error instanceof Error ? error.message : "Video was refused",
+      );
+    }
+    this.videoTrack = track;
+    this.emit("localVideo", new MediaStream([track]));
+    this.setVideoStatus(source);
+  }
+
+  /** Stop sharing. Safe to call when nothing is shared. */
+  async stopVideo(options: { notifyServer?: boolean } = {}): Promise<void> {
+    const producer = this.videoProducer;
+    const track = this.videoTrack;
+    this.videoProducer = undefined;
+    this.videoTrack = undefined;
+    if (!producer && !track) return;
+    producer?.close();
+    track?.stop();
+    this.emit("localVideo", null);
+    if (options.notifyServer !== false && this.socket?.connected) {
+      await this.emitWithAck(CLIENT_COMMANDS.stopVideo, {}).catch(() => undefined);
+    }
+    this.setVideoStatus("off");
+  }
+
+  /** Switch between camera and screen, stopping the current share first. */
+  switchVideoSource(source: VideoSource): Promise<void> {
+    return this.startVideo({ source });
+  }
+
+  private setVideoStatus(status: VoxeraClientState["videoStatus"], refusal?: VideoRefusal) {
+    if (this.stateValue.videoStatus === status && !refusal) return;
+    this.patchState({ videoStatus: status });
+    this.emit("videoChanged", { status, ...(refusal ? { refusal } : {}) });
+  }
+
   toggleSilenceMode(): boolean {
     const silenced = !this.stateValue.isSilenced;
     this.setSilenceMode(silenced);
@@ -404,10 +555,23 @@ export class VoxeraClient {
       });
     });
 
-    socket.on("disconnect", () => {
-      if (!this.disposed) {
-        this.patchState({ connectionStatus: "reconnecting" });
+    socket.on("disconnect", (reason?: string) => {
+      if (this.disposed) return;
+      // socket.io does not come back from these: the server closed the
+      // session (a lease that expired, say), or reconnection is off. Reporting
+      // "reconnecting" left the state stuck there for good. During connect()
+      // the attempt fails and reports on its own instead.
+      if (
+        !this.pendingConnect &&
+        (reason === "io server disconnect" || this.config.autoReconnect === false)
+      ) {
+        void this.disconnect();
+        return;
       }
+      this.patchState({ connectionStatus: "reconnecting" });
+      // The server's tap died with the connection; the caller re-shares
+      // explicitly rather than having their camera resume unasked.
+      void this.stopVideo({ notifyServer: false });
     });
 
     /*
@@ -432,6 +596,15 @@ export class VoxeraClient {
     // it is what lets a replacement producer actually be heard.
     socket.on(SERVER_EVENTS.producerClosed, (data: { producerId?: string }) => {
       if (data.producerId) this.removeConsumerByProducerId(data.producerId);
+    });
+
+    socket.on(SERVER_EVENTS.videoState, (data: VideoStatePayload) => {
+      if (data.status === "off") {
+        // A refusal while starting, or the server dropping the stream.
+        if (data.refusal || this.stateValue.videoStatus !== "starting") {
+          this.setVideoStatus("off", data.refusal);
+        }
+      }
     });
 
     socket.on(SERVER_EVENTS.message, (data: Record<string, unknown>) => {
@@ -651,11 +824,13 @@ export class VoxeraClient {
     if (transport.direction === "send") {
       transport.on(
         "produce",
-        ({ kind, rtpParameters }, callback, errback) => {
+        ({ kind, rtpParameters, appData }, callback, errback) => {
           this.emitWithAck<{ id: string }>(CLIENT_COMMANDS.produce, {
             transportId: transport.id,
             kind,
             rtpParameters,
+            // Tells the server camera from screen, which it scales differently.
+            appData,
           }).then(({ id }) => callback({ id }), errback);
         },
       );
@@ -795,6 +970,7 @@ export class VoxeraClient {
   }
 
   private async closeMedia(): Promise<void> {
+    await this.stopVideo({ notifyServer: false });
     await this.closeTransportsOnly();
     for (const track of this.localStream.getTracks()) {
       track.stop();
@@ -831,7 +1007,7 @@ export class VoxeraClient {
         ? roleValue
         : "assistant";
     return {
-      id: String(data.id ?? data.messageId ?? crypto.randomUUID()),
+      id: String(data.id ?? data.messageId ?? this.randomId()),
       messageId: data.messageId ? String(data.messageId) : undefined,
       role,
       content: String(data.content ?? data.text ?? ""),
@@ -910,7 +1086,8 @@ export class VoxeraClient {
     if (this.disposed) throw new Error("Voxera client has been disposed");
   }
 
-  private createSessionId(): string {
+  /** crypto.randomUUID exists only in secure contexts, not on plain-HTTP pages. */
+  private randomId(): string {
     return (
       globalThis.crypto?.randomUUID?.() ??
       `${Date.now()}-${Math.random().toString(36).slice(2)}`

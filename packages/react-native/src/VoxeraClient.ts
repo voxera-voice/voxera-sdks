@@ -23,8 +23,16 @@ export class VoxeraClient {
   private configured = false;
 
   constructor(config: VoxeraConfig) {
-    if (!config.appKey.trim()) {
-      throw new Error("VoxeraConfig.appKey must not be empty");
+    const hasAppKey = Boolean(config.appKey?.trim());
+    const hasSessionToken = Boolean(config.sessionToken?.trim());
+    if (hasAppKey === hasSessionToken) {
+      throw new Error("VoxeraConfig needs exactly one of appKey or sessionToken");
+    }
+    if (hasSessionToken && !config.sessionId?.trim()) {
+      // The server refuses a token presented under any other session.
+      throw new Error(
+        "VoxeraConfig.sessionToken requires the sessionId it was minted for",
+      );
     }
     if (!config.serverUrl.trim()) {
       throw new Error("VoxeraConfig.serverUrl must not be empty");

@@ -31,7 +31,10 @@ Anything else: voicevoxera@gmail.com.
 
 This is a read-only mirror, synced from Voxera's main repository on every
 release. Each published version is tagged `<package>@<version>`, for example
-`sdk-web@0.4.1`. Pull requests are welcome as proposals; accepted changes land
+`sdk-web@0.4.1`, and is published to npm from this repository's
+[Publish](.github/workflows/publish.yml) workflow with
+[provenance](https://docs.npmjs.com/generating-provenance-statements), so
+`npm audit signatures` can tie what you install to the source here. Pull requests are welcome as proposals; accepted changes land
 upstream and come back here with the next sync.
 
 ## License

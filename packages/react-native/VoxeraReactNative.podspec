@@ -15,5 +15,5 @@ Pod::Spec.new do |spec|
   spec.static_framework = true
   spec.source_files = "ios/**/*.{h,m,mm,swift}"
   spec.dependency "React-Core"
-  spec.dependency "VoxeraSDK", "= 1.1.43"
+  spec.dependency "VoxeraSDK", "= 1.1.44"
 end

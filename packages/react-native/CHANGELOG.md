@@ -1,6 +1,45 @@
 # Changelog
 
-## 2.2.3 — unreleased
+## 3.0.0 — unreleased
+
+Major because camera permission is now opt-in (below).
+
+
+- **Session tokens.** `VoxeraConfig.sessionToken` takes a short-lived token
+  your backend mints at `POST /api/v1/sessions/token`, so the app no longer
+  has to ship a publishable key. A publishable key's origin allowlist means
+  nothing to a native app, so anyone who extracted one from an APK or IPA could
+  spend the tenant's minutes and call slots. The README now makes the token
+  the default. Pass the `sessionId` returned with the token as well — the
+  token is bound to it.
+- `appKey` is now optional. Set exactly one of `appKey` or `sessionToken`; the
+  constructor throws otherwise, and when a `sessionToken` has no `sessionId`.
+- Native SDKs pinned to 1.1.44 (`VoxeraSDK` and `voxera-android`), the first
+  release with `sessionToken` support and MIT licence metadata. Publish those
+  before this package.
+- **Breaking: camera is opt-in.** The library manifest no longer declares
+  `CAMERA`, and the Expo plugin adds `CAMERA` and `NSCameraUsageDescription`
+  only with `"camera": true` or a `cameraPermission` text. Voice-only apps no
+  longer have to explain a camera to store review. Apps that call
+  `toggleCamera` must opt in.
+- **TypeScript apps typecheck again.** The `react-native` export condition
+  pointed at `src/index.ts`, so an Expo app's `tsc` checked the SDK's source,
+  which only compiled against the package's own stub types (TS2345 on
+  `NativeModule`). It now points at the compiled `dist/esm`, and the source
+  compiles against the real `react-native` types too.
+- **`errorCode`** on the hook carries the protocol code for `error`.
+- **A failed connect no longer leaves `isActive` true**, so `start()` can
+  retry without `leave()`.
+- The iOS bridge reports a `transcript` event's real `isFinal` when built
+  against `VoxeraSDK` 1.1.45 or later, which adds the native callback. With the
+  current 1.1.44 pin it still reports `isFinal: false`; bump the pin once
+  1.1.45 is on CocoaPods trunk.
+- iOS releases the native client when the JS bundle reloads, as Android
+  already did; the old one used to keep the microphone and socket open.
+- `./app.plugin.cjs` and `./package.json` are in `exports`, which silences
+  Expo's warning about the plugin path.
+
+## 2.2.3 — 2026-10-03
 
 - **MIT licensed.** The SDKs were under a commercial license that required a
   signed agreement; they are now MIT. The Voxera service itself is unchanged.
@@ -81,5 +120,6 @@ architecture.
 ### Known limitations
 
 - Publishable keys only — there is no `sessionToken` field, unlike the web SDK.
+  (Added in 2.2.3.)
 - One active client per React Native bridge.
 - Video track events are exposed; the native renderer component is not shipped.

@@ -7,6 +7,7 @@ import {
   type ConversationStatus,
   type JsonValue,
   type SpeakingStatus,
+  type VoxeraErrorCode,
   type VoxeraWebConfig,
 } from "@voxera/sdk-web";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -38,7 +39,11 @@ export interface UseVoxeraOptions {
 export interface UseVoxera {
   /** The live client, or null between calls. Escape hatch for anything this hook does not wrap. */
   client: VoxeraClient | null;
-  /** True once `start()` has been called and `leave()` has not. */
+  /**
+   * True from `start()` until `leave()`, except after a failed connect: then it
+   * is false again so the UI can offer a retry, and `start()` replaces the
+   * failed client.
+   */
   isActive: boolean;
   connectionStatus: ConnectionStatus;
   conversationStatus: ConversationStatus;
@@ -63,7 +68,14 @@ export interface UseVoxera {
   autoplayBlocked: boolean;
   /** True while a start or leave transition is in flight. */
   isBusy: boolean;
+  /** A message for people; branch on `errorCode` rather than on this. */
   error: string | null;
+  /**
+   * The protocol code for `error` — `AUTHENTICATION_FAILED`,
+   * `MEDIA_ACCESS_DENIED`, `CAPACITY_LIMIT` and so on. Null when the error did
+   * not come with one, such as a throw from your own `onToolCall`.
+   */
+  errorCode: VoxeraErrorCode | null;
   clearError: () => void;
   start: (config: VoxeraWebConfig) => Promise<void>;
   leave: () => Promise<void>;
@@ -81,6 +93,14 @@ export interface UseVoxera {
 
 function messageFromReason(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
+}
+
+function codeFromReason(reason: unknown): VoxeraErrorCode | null {
+  const code =
+    typeof reason === "object" && reason !== null
+      ? (reason as { code?: unknown }).code
+      : undefined;
+  return typeof code === "string" ? (code as VoxeraErrorCode) : null;
 }
 
 /**
@@ -145,7 +165,8 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorMessage] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<VoxeraErrorCode | null>(null);
   const conversationRequested = useRef(false);
 
   // Read the latest options inside the subscription effect without making the
@@ -156,13 +177,23 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
   const onToolCallRef = useRef(options.onToolCall);
   onToolCallRef.current = options.onToolCall;
 
-  const clearError = useCallback(() => setError(null), []);
+  const setError = useCallback(
+    (message: string | null, code: VoxeraErrorCode | null = null) => {
+      setErrorMessage(message);
+      setErrorCode(code);
+    },
+    [],
+  );
+  const fail = useCallback(
+    (reason: unknown) => setError(messageFromReason(reason), codeFromReason(reason)),
+    [setError],
+  );
+  const clearError = useCallback(() => setError(null), [setError]);
 
   // The client connects here rather than in start() so every subscription is
   // attached before connect() can emit anything.
   useEffect(() => {
     if (!client) return undefined;
-
     const unsubscribes = [
       client.on("stateChanged", (state) => {
         setConnectionStatus(state.connectionStatus);
@@ -180,7 +211,7 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
           try {
             client.startConversation();
           } catch (reason) {
-            setError(messageFromReason(reason));
+            fail(reason);
           }
         }
       }),
@@ -198,10 +229,17 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
         setAutoplayBlocked(false);
       }),
       client.on("autoplayBlocked", () => setAutoplayBlocked(true)),
-      client.on("error", (event) => setError(event.message)),
+      client.on("error", (event) => setError(event.message, event.code)),
       client.on("toolTriggered", (call) => {
         const handler = onToolCallRef.current;
-        if (!handler) return;
+        if (!handler) {
+          // The agent is waiting on an answer that will never come, and is
+          // sitting in silence. An error at least says why.
+          setError(
+            `The agent called the tool "${call.name}", but no onToolCall handler is set.`,
+          );
+          return;
+        }
         void (async () => {
           try {
             const result = await handler(call);
@@ -212,15 +250,16 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
               client.selectAction(call.actionId, result);
             }
           } catch (reason) {
-            setError(messageFromReason(reason));
+            fail(reason);
           }
         })();
       }),
     ];
 
-    void client.connect().catch((reason: unknown) => {
-      setError(messageFromReason(reason));
-    });
+    // A failed connect is reported through the "error" event above, with its
+    // code. An attempt abandoned by this effect's cleanup (StrictMode remounts)
+    // rejects without one, and is not an error to show.
+    void client.connect().catch(() => undefined);
 
     return () => {
       for (const unsubscribe of unsubscribes) unsubscribe();
@@ -228,12 +267,19 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
       // StrictMode mount and the same client has to be able to connect again.
       void client.disconnect();
     };
-  }, [client]);
+  }, [client, fail, setError]);
 
   const start = useCallback(async (config: VoxeraWebConfig) => {
     setIsBusy(true);
     setError(null);
     try {
+      // Retrying after a failed connect replaces that client. The effect
+      // cleanup only disconnects it, so dispose it here to drop its audio
+      // element and listeners too.
+      if (client) void client.dispose().catch(() => undefined);
+      setConnectionStatus("idle");
+      setConversationStatus("idle");
+      setSpeakingStatus("none");
       conversationRequested.current = false;
       setMessages([]);
       setTranscript("");
@@ -244,11 +290,11 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
       // subscribes and then connects.
       setClient(new VoxeraClient(config));
     } catch (reason) {
-      setError(messageFromReason(reason));
+      fail(reason);
     } finally {
       setIsBusy(false);
     }
-  }, []);
+  }, [client, fail, setError]);
 
   const leave = useCallback(async () => {
     if (!client || isBusy) return;
@@ -259,7 +305,7 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
       }
       await client.dispose();
     } catch (reason) {
-      setError(messageFromReason(reason));
+      fail(reason);
     } finally {
       // Clearing the client tears down the subscriptions in the effect above.
       setClient(null);
@@ -273,15 +319,15 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
       setAutoplayBlocked(false);
       setIsBusy(false);
     }
-  }, [client, conversationStatus, isBusy]);
+  }, [client, conversationStatus, isBusy, fail]);
 
   const guard = useCallback((action: () => void) => {
     try {
       action();
     } catch (reason) {
-      setError(messageFromReason(reason));
+      fail(reason);
     }
-  }, []);
+  }, [fail]);
 
   const startConversation = useCallback(() => {
     if (!client) return;
@@ -343,13 +389,13 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
       await client.resumeRemoteAudio();
       setAutoplayBlocked(false);
     } catch (reason) {
-      setError(messageFromReason(reason));
+      fail(reason);
     }
-  }, [client]);
+  }, [client, fail]);
 
   return {
     client,
-    isActive: client !== null,
+    isActive: client !== null && connectionStatus !== "error",
     connectionStatus,
     conversationStatus,
     speakingStatus,
@@ -364,6 +410,7 @@ export function useVoxera(options: UseVoxeraOptions = {}): UseVoxera {
     autoplayBlocked,
     isBusy,
     error,
+    errorCode,
     clearError,
     start,
     leave,

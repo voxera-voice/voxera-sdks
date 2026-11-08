@@ -98,6 +98,23 @@ The result is free text and reaches the model verbatim, so describe what
 happened in terms it can act on — `"booked for Friday 10:00"` rather than
 `"200 OK"`.
 
+## Camera and screen sharing
+
+The caller can show the agent their camera or screen. The agent sees the latest
+frames each time the caller finishes speaking — it is not watching a live feed.
+
+```ts
+await client.startVideo({ source: "screen" });   // or "camera"
+client.on("localVideo", (stream) => { preview.srcObject = stream; });
+client.on("videoChanged", ({ status, refusal }) => render(status, refusal));
+await client.stopVideo();
+```
+
+Video is off unless the agent allows it, the plan includes it and the agent's
+model can read images. Otherwise `startVideo` rejects with
+`UNSUPPORTED_FEATURE` and `videoChanged` carries the reason
+(`VIDEO_DISABLED`, `VIDEO_NOT_ALLOWED` or `MODEL_CANNOT_SEE`).
+
 ## Keys
 
 Two credentials, and the difference matters:
@@ -110,15 +127,26 @@ Two credentials, and the difference matters:
 
 ```ts
 // Your backend
-const { token } = await fetch("https://api.voxera-voice.com/api/v1/sessions/token", {
+const res = await fetch("https://api.voxera-voice.com/api/v1/sessions/token", {
   method: "POST",
-  headers: { authorization: `Bearer ${process.env.VOXERA_SECRET_KEY}` },
-  body: JSON.stringify({ userId: user.id }),
-}).then((r) => r.json());
+  headers: {
+    authorization: `Bearer ${process.env.VOXERA_SECRET_KEY}`,
+    "content-type": "application/json",
+  },
+  body: JSON.stringify({
+    agentId: "your-agent-id",   // optional if the key is restricted to one agent
+    endUserId: user.id,         // optional
+  }),
+});
+const { token, sessionId } = await res.json();
+// Return token and sessionId to your signed-in user.
 
 // Your client
-new VoxeraClient({ sessionToken: token, serverUrl: "..." });
+new VoxeraClient({ sessionToken: token, sessionId, serverUrl: "https://rtc.voxera-voice.com" });
 ```
+
+Pass the `sessionId` that came back with the token: the token is bound to it,
+and the server refuses it under any other session.
 
 ## Requirements
 

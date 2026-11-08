@@ -45,6 +45,6 @@ dependencies {
   if (localVoxeraSdk != null) {
     implementation localVoxeraSdk
   } else {
-    implementation "com.github.voxera-voice:voxera-android:1.1.43"
+    implementation "com.github.voxera-voice:voxera-android:1.1.44"
   }
 }

@@ -26,20 +26,25 @@ import { useVoxera } from "@voxera/sdk-react-native";
 export function VoiceScreen() {
   const { start, leave, isActive, messages, speakingState } = useVoxera();
 
+  const startCall = async () => {
+    // Your backend mints a token for this call — see "Keys" below.
+    const { token, sessionId } = await fetch("https://your-backend.example/voxera-token", {
+      method: "POST",
+    }).then((r) => r.json());
+
+    await start({
+      sessionToken: token,
+      sessionId,
+      serverUrl: "https://rtc.voxera-voice.com",
+    });
+  };
+
   return (
     <View>
       <Text>{speakingState === "ai" ? "Agent speaking" : "Listening"}</Text>
       <Button
         title={isActive ? "End call" : "Start call"}
-        onPress={() =>
-          isActive
-            ? leave()
-            : start({
-                appKey: "vx_pk_live_...",
-                serverUrl: "https://rtc.voxera-voice.com",
-                agentId: "your-agent-id",
-              })
-        }
+        onPress={() => (isActive ? leave() : startCall())}
       />
       {messages.map((m) => (
         <Text key={m.id}>{m.content}</Text>
@@ -57,13 +62,14 @@ changing how it behaves does not mean shipping a new build.
 | | |
 | --- | --- |
 | `start` / `leave` | begin or end a call |
-| `isActive`, `isBusy` | in a call; a transition is in flight |
+| `isActive`, `isBusy` | in a call (false again after a failed connect, so `start()` retries); a transition is in flight |
 | `connectionState`, `conversationState`, `speakingState` | live status |
 | `messages`, `transcript` | replies with chunks merged; live speech-to-text |
 | `audioLevel`, `aiAudioLevel` | loudness, for a meter |
 | `isMuted`, `toggleMute` | microphone control |
 | `sendMessage` | send text into a voice conversation |
-| `error`, `clearError` | last failure, and a way to dismiss it |
+| `error`, `clearError` | last failure as a message for people, and a way to dismiss it |
+| `errorCode` | its protocol code (`AUTHENTICATION_FAILED`, `MEDIA_ACCESS_DENIED`, …) — branch on this, not on `error` |
 | `client` | the underlying client, for anything the hook does not wrap |
 
 ## Language
@@ -83,9 +89,9 @@ const deviceLocale =
     : NativeModules.I18nManager.localeIdentifier;
 
 start({
-  appKey: "vx_pk_live_...",
+  sessionToken: token,
+  sessionId,
   serverUrl: "https://rtc.voxera-voice.com",
-  agentId: "your-agent-id",
   language: deviceLocale.replace("_", "-"),   // "ar-EG", "fr-CA", … or "auto"
 });
 ```
@@ -97,12 +103,58 @@ pinned to the wrong language.
 
 ## Keys
 
-Two credentials, and the difference matters:
+**On mobile, have your backend mint a session token for each call.** Your
+backend holds a secret key (`vx_sk_*`) and exchanges it for a short-lived token
+bound to one session; the app receives only that token.
 
-- **Publishable** (`vx_pk_*`) — safe to ship in a bundle, restricted to an
-  allowlist you set when creating the key.
-- **Secret** (`vx_sk_*`) — server only. Exchanges for a short-lived session
-  token the app uses instead. Never put one in a bundle.
+```ts
+// Your backend — never in the app
+const res = await fetch("https://api.voxera-voice.com/api/v1/sessions/token", {
+  method: "POST",
+  headers: {
+    authorization: `Bearer ${process.env.VOXERA_SECRET_KEY}`,
+    "content-type": "application/json",
+  },
+  body: JSON.stringify({
+    agentId: "your-agent-id",   // optional if the key is restricted to one agent
+    endUserId: user.id,         // optional
+  }),
+});
+const { token, sessionId, expiresAt } = await res.json();
+// Return token and sessionId to your signed-in app user.
+```
+
+```ts
+// Your app
+await start({ sessionToken: token, sessionId, serverUrl: "https://rtc.voxera-voice.com" });
+```
+
+Pass the `sessionId` that came back with the token: the token is bound to it,
+and the server refuses it under any other session. The token lasts five
+minutes by default (`ttlSeconds` in the request changes that, up to the
+server's limit) and only has to be valid when the call starts, so mint one
+right before each call rather than caching it. Your backend decides who gets a
+token, which is what lets you rate-limit or bill per user.
+
+Set exactly one of `sessionToken` or `appKey`; the client throws otherwise.
+
+### Why not a publishable key
+
+A publishable key (`vx_pk_*`) is protected by one thing: an allowlist of web
+origins. That works in a browser, which sets the `Origin` header itself. A
+native app has no origin — a key used from one either has an empty allowlist,
+or an allowlist that any client satisfies by sending the matching header.
+Either way, anyone who unpacks your APK or IPA can lift the key and spend your
+tenant's voice minutes and concurrent-call slots.
+
+`appKey` still works for prototypes and internal builds:
+
+```ts
+start({ appKey: "vx_pk_test_...", serverUrl: "https://rtc.voxera-voice.com", agentId: "your-agent-id" });
+```
+
+Never put a secret key (`vx_sk_*`) in an app. One presented by a client is
+refused: once it has passed through a client it is no longer secret.
 
 ## Platform setup
 
@@ -119,7 +171,9 @@ The package contains native code, so it needs a native build. Requires iOS
 bundled into it. Use a [development build](https://docs.expo.dev/develop/development-builds/introduction/).
 
 Add the config plugin to `app.json`. It writes the microphone permission to
-`Info.plist` and the Android manifest:
+`Info.plist` and the Android manifest. Camera is opt-in, so a voice-only app is
+never asked by store review why it needs one — add `"camera": true` (or a
+`cameraPermission` text) only if you call `toggleCamera`:
 
 ```json
 {
@@ -127,15 +181,18 @@ Add the config plugin to `app.json`. It writes the microphone permission to
     "plugins": [
       [
         "@voxera/sdk-react-native/app.plugin",
-        { "microphonePermission": "Talk to the assistant by voice." }
+        {
+          "microphonePermission": "Talk to the assistant by voice.",
+          "camera": true,
+          "cameraPermission": "Show the assistant what you are looking at."
+        }
       ]
     ]
   }
 }
 ```
 
-Note the `/app.plugin` suffix — the bare package name does not resolve as a
-plugin. Then build:
+Then build:
 
 ```bash
 npx expo prebuild
@@ -154,6 +211,9 @@ Then declare microphone permission yourself:
 
 - **iOS** — `NSMicrophoneUsageDescription` in `Info.plist`
 - **Android** — `RECORD_AUDIO` in `AndroidManifest.xml`
+
+For the camera, add `NSCameraUsageDescription` and `CAMERA` as well. The
+library no longer declares `CAMERA` in its own manifest.
 
 On Android the hook requests the permission at runtime unless you pass
 `requestMicrophonePermission: false`.

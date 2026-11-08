@@ -1,6 +1,6 @@
 {
   "name": "@voxera/sdk-react",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "React hooks for the Voxera realtime voice platform",
   "license": "MIT",
   "author": "Voxera <voicevoxera@gmail.com>",
@@ -57,7 +57,7 @@
     "node": ">=18"
   },
   "dependencies": {
-    "@voxera/sdk-web": "^0.4.0"
+    "@voxera/sdk-web": "^0.4.3"
   },
   "peerDependencies": {
     "react": ">=18.0.0"

@@ -9,9 +9,20 @@ import { afterEach, vi } from "vitest";
 export class FakeMediaStreamTrack {
   enabled = true;
   readyState: "live" | "ended" = "live";
+  private readonly listeners = new Map<string, Set<() => void>>();
   constructor(public readonly kind: string = "audio") {}
   stop(): void {
     this.readyState = "ended";
+  }
+  addEventListener(event: string, listener: () => void): void {
+    const set = this.listeners.get(event) ?? new Set();
+    set.add(listener);
+    this.listeners.set(event, set);
+  }
+  /** The browser ending the track itself, e.g. its "Stop sharing" button. */
+  endFromBrowser(): void {
+    this.readyState = "ended";
+    for (const listener of this.listeners.get("ended") ?? []) listener();
   }
 }
 
@@ -25,6 +36,9 @@ class FakeMediaStream {
   }
   getAudioTracks(): FakeMediaStreamTrack[] {
     return this.tracks.filter((track) => track.kind === "audio");
+  }
+  getVideoTracks(): FakeMediaStreamTrack[] {
+    return this.tracks.filter((track) => track.kind === "video");
   }
   addTrack(track: FakeMediaStreamTrack): void {
     if (!this.tracks.includes(track)) this.tracks.push(track);
@@ -40,9 +54,13 @@ export const getUserMedia = vi.fn(
   async () => new FakeMediaStream([new FakeMediaStreamTrack("audio")]),
 );
 
+export const getDisplayMedia = vi.fn(
+  async () => new FakeMediaStream([new FakeMediaStreamTrack("video")]),
+);
+
 Object.defineProperty(globalThis.navigator, "mediaDevices", {
   configurable: true,
-  value: { getUserMedia },
+  value: { getUserMedia, getDisplayMedia },
 });
 
 // HTMLMediaElement.play is not implemented in jsdom.
@@ -53,6 +71,10 @@ Object.defineProperty(globalThis.HTMLMediaElement.prototype, "play", {
 });
 
 afterEach(() => {
+  getDisplayMedia.mockReset();
+  getDisplayMedia.mockImplementation(
+    async () => new FakeMediaStream([new FakeMediaStreamTrack("video")]),
+  );
   getUserMedia.mockReset();
   getUserMedia.mockImplementation(
     async () => new FakeMediaStream([new FakeMediaStreamTrack("audio")]),

@@ -22,22 +22,30 @@ final class VoxeraModule: RCTEventEmitter, VoxeraClientDelegate {
         hasListeners = false
     }
 
+    // A JS reload tears the bridge down and builds a new module; without this
+    // the old client kept the microphone and socket open behind it. Android
+    // does the same in its invalidate().
+    override func invalidate() {
+        client?.delegate = nil
+        client?.disconnect()
+        client = nil
+        super.invalidate()
+    }
+
     @objc(configure:resolver:rejecter:)
     func configure(
         _ rawConfig: [String: Any],
         resolver resolve: RCTPromiseResolveBlock,
         rejecter reject: RCTPromiseRejectBlock
     ) {
-        guard let appKey = rawConfig["appKey"] as? String, !appKey.isEmpty,
-              let serverUrl = rawConfig["serverUrl"] as? String, !serverUrl.isEmpty else {
-            reject("INVALID_CONFIG", "appKey and serverUrl are required", nil)
+        guard let serverUrl = rawConfig["serverUrl"] as? String, !serverUrl.isEmpty else {
+            reject("INVALID_CONFIG", "serverUrl is required", nil)
             return
         }
 
-        client?.disconnect()
-
         var config = VoxeraConfig(
-            appKey: appKey,
+            appKey: rawConfig["appKey"] as? String,
+            sessionToken: rawConfig["sessionToken"] as? String,
             serverUrl: serverUrl,
             agentId: rawConfig["agentId"] as? String,
             userId: rawConfig["userId"] as? String,
@@ -60,6 +68,14 @@ final class VoxeraModule: RCTEventEmitter, VoxeraClientDelegate {
             )
         )
         config.metadata = rawConfig["metadata"] as? [String: String]
+
+        // VoxeraClient traps on a config it cannot use; reject instead.
+        if let credentialError = config.credentialError {
+            reject("INVALID_CONFIG", credentialError, nil)
+            return
+        }
+
+        client?.disconnect()
 
         let newClient = VoxeraClient(config: config)
         newClient.delegate = self
@@ -263,8 +279,14 @@ final class VoxeraModule: RCTEventEmitter, VoxeraClientDelegate {
         emit("aiAudioLevel", ["level": level])
     }
 
+    // VoxeraSDK 1.1.45 and later call the isFinal variant below; earlier
+    // versions report no finality and call only this one.
     func client(_ client: VoxeraClient, didUpdateTranscript transcript: String) {
         emit("transcript", ["text": transcript, "isFinal": false])
+    }
+
+    func client(_ client: VoxeraClient, didUpdateTranscript transcript: String, isFinal: Bool) {
+        emit("transcript", ["text": transcript, "isFinal": isFinal])
     }
 
     private func emit(_ type: String, _ data: [String: Any]) {
