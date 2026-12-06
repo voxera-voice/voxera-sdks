@@ -48,6 +48,7 @@
                 "INVALID_CONFIG",
                 "PROVIDER_UNAVAILABLE",
                 "SPEECH_BUDGET_EXHAUSTED",
+                "CALL_TIME_LIMIT",
                 "NETWORK_ERROR",
                 "UNSUPPORTED_PROTOCOL",
                 "UNSUPPORTED_FEATURE",

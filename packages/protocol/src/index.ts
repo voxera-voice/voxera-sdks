@@ -322,6 +322,12 @@ export type VoxeraErrorCode =
    * limit. The session stays open — transcripts still flow.
    */
   | "SPEECH_BUDGET_EXHAUSTED"
+  /**
+   * The call reached the longest a call may run on this workspace's plan
+   * (`max_call_seconds`) and the server ended it. Nothing is broken: starting
+   * a new call works.
+   */
+  | "CALL_TIME_LIMIT"
   | "NETWORK_ERROR"
   | "UNSUPPORTED_PROTOCOL"
   | "UNSUPPORTED_FEATURE"

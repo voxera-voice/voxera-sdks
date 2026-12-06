@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `CALL_TIME_LIMIT` error code: the server ended a call that reached the
+  workspace plan's `max_call_seconds`. A new call can be started straight away.
+
 ## 0.3.3 — 2026-10-12
 
 - **Camera and screen sharing.** `stop-video` command and `video-state` event,

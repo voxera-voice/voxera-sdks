@@ -15,6 +15,10 @@ npm install @voxera/sdk-react
 `@voxera/sdk-web` comes with it and is re-exported, so there is nothing else to
 install and nothing else to import.
 
+<!-- sandbox:start -->
+<!-- Filled by scripts/provision-sandbox.mjs --write-readmes. -->
+<!-- sandbox:end -->
+
 ## Talking in ten lines
 
 ```tsx

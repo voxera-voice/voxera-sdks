@@ -12,6 +12,10 @@ reply, and gives you typed events for everything in between.
 npm install @voxera/sdk-web
 ```
 
+<!-- sandbox:start -->
+<!-- Filled by scripts/provision-sandbox.mjs --write-readmes. -->
+<!-- sandbox:end -->
+
 ## Talking in ten lines
 
 ```ts
